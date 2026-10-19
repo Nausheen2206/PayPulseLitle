@@ -1,0 +1,44 @@
+# Local environments and editor files
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.vscode/
+
+# Credentials and private keys
+.env
+.env.*
+!.env.example
+secrets/
+**/secrets/
+credentials.json
+**/credentials.json
+service-account*.json
+*service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local runtime configuration and logs
+control.json
+*.log
+
+# Spark checkpoints and generated output
+checkpoints/
+output/
+data/cold/
+data/processed/
+data/metrics/
+data/live_labels.jsonl
+data/hbase_txn_index.sqlite
+data/hbase_txn_index.sqlite-shm
+data/hbase_txn_index.sqlite-wal
+spark-warehouse/
+metastore_db/
+
+# Generated operating-system files
+Thumbs.db
+.DS_Store
