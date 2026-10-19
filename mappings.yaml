@@ -1,0 +1,70 @@
+fields:
+  payments:
+    event_id: event_id
+    event_type: event_type
+    transaction_id: transaction_id
+    customer_id: customer_id
+    merchant_id: merchant_id
+    event_time: event_time
+    amount: amount
+    currency: currency
+    rail: payment_method
+    bank: bank
+    status: status
+    device_id: device.device_id
+    device_os: device.os
+    is_new_device: device.is_new
+    city: location.city
+    latitude: location.lat
+    longitude: location.lon
+  bank_responses:
+    event_id: event_id
+    transaction_id: transaction_id
+    event_time: event_time
+    rail: payment_method
+    bank: bank
+    status: bank_status
+    response_code: response_code
+    response_time_ms: response_time_ms
+    error_code: error_code
+  settlements:
+    event_id: event_id
+    transaction_id: transaction_id
+    merchant_id: merchant_id
+    event_time: event_time
+    status: settlement_status
+    amount: settled_amount
+    settlement_type: settlement_type
+  clickstream:
+    event_time: ts
+    customer_id: customer_id
+    event_type: event
+    rail: rail
+    session_id: session_id
+    page: page
+    amount_shown: amount_shown
+    retry_count: retry_count
+    error_hint: error_hint
+standardization:
+  uppercase:
+    - bank
+    - rail
+    - status
+    - currency
+    - response_code
+    - error_code
+    - settlement_type
+    - telemetry_network
+  payment_currency: INR
+validation:
+  payment_status:
+    - INITIATED
+  bank_response_status:
+    - DEBIT_SUCCESS
+    - DEBIT_FAILED
+  settlement_status:
+    - SETTLED
+  clickstream_event:
+    - PAGE_VIEW
+    - SELECT_RAIL
+    - RETRY

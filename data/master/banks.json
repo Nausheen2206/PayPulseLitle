@@ -1,0 +1,18 @@
+[
+  {
+    "bank": "HDFC",
+    "base_fail_rate": 0.03
+  },
+  {
+    "bank": "ICICI",
+    "base_fail_rate": 0.03
+  },
+  {
+    "bank": "SBI",
+    "base_fail_rate": 0.05
+  },
+  {
+    "bank": "AXIS",
+    "base_fail_rate": 0.04
+  }
+]
