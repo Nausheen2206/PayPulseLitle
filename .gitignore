@@ -42,10 +42,11 @@ data/ml_metrics.json
 data/monitoring.sqlite
 data/monitoring.sqlite-shm
 data/monitoring.sqlite-wal
+data/ml_test_predictions/
 data/live_labels.jsonl
-data/hbase_txn_index.sqlite
-data/hbase_txn_index.sqlite-shm
-data/hbase_txn_index.sqlite-wal
+data/hbase_txn_index*.sqlite
+data/hbase_txn_index*.sqlite-shm
+data/hbase_txn_index*.sqlite-wal
 spark-warehouse/
 metastore_db/
 models/
