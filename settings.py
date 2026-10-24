@@ -1,0 +1,11 @@
+import os
+
+
+KAFKA_BOOTSTRAP_SERVERS = os.getenv(
+    "PAYPULSE_KAFKA_BOOTSTRAP",
+    "localhost:19092",
+)
+HBASE_HOST = os.getenv("PAYPULSE_HBASE_HOST", "localhost")
+HBASE_PORT = int(os.getenv("PAYPULSE_HBASE_PORT", "19090"))
+HBASE_TIMEOUT_MS = int(os.getenv("PAYPULSE_HBASE_TIMEOUT_MS", "60000"))
+HBASE_BATCH_SIZE = int(os.getenv("PAYPULSE_HBASE_BATCH_SIZE", "100"))

@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 
 from master_data import BANKS, CITIES
+from settings import KAFKA_BOOTSTRAP_SERVERS
 
 IST = timezone(timedelta(hours=5, minutes=30))
 RAILS = ["UPI", "CARD", "NETBANKING"]
@@ -177,7 +178,11 @@ def run_live(args):
     seed = args.seed if args.seed is not None else int(time.time())
     R = random.Random(seed)
     nprng = np.random.default_rng(seed)
-    prod = KafkaProducer(bootstrap_servers="localhost:9092", acks=1, linger_ms=20)
+    prod = KafkaProducer(
+        bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS,
+        acks=1,
+        linger_ms=20,
+    )
     if not os.path.exists("control.json"):
         with open("control.json", "w") as f:
             json.dump({"degrade_bank": None, "missing_settlement_rate": 0.02}, f)

@@ -1,8 +1,7 @@
 import happybase
 
+from settings import HBASE_HOST, HBASE_PORT
 
-HOST = "localhost"
-PORT = 9090
 TABLES = {
     "transactions": {
         "d": {},
@@ -21,7 +20,11 @@ TABLES = {
 
 
 def main():
-    connection = happybase.Connection(HOST, port=PORT, timeout=5000)
+    connection = happybase.Connection(
+        HBASE_HOST,
+        port=HBASE_PORT,
+        timeout=5000,
+    )
     try:
         connection.open()
         existing = set(connection.tables())

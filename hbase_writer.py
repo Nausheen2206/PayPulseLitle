@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import happybase
+from settings import HBASE_BATCH_SIZE, HBASE_HOST, HBASE_PORT, HBASE_TIMEOUT_MS
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import (
@@ -21,8 +22,6 @@ from pyspark.sql.types import (
 )
 
 
-HBASE_HOST = "localhost"
-HBASE_PORT = 9090
 OUTPUT_ROOT = Path("data/processed")
 METRICS_ROOT = Path("data/metrics")
 CHECKPOINT_ROOT = Path("checkpoints/hbase_writer")
@@ -72,6 +71,15 @@ RAIL_METRIC_SCHEMA = StructType([
     StructField("failures", LongType()),
     StructField("success_rate", DoubleType()),
     StructField("avg_latency_ms", DoubleType()),
+    StructField("batch_id", LongType()),
+    StructField("written_at", TimestampType()),
+])
+
+TPM_SCHEMA = StructType([
+    StructField("window_start", TimestampType()),
+    StructField("window_end", TimestampType()),
+    StructField("txn_count", LongType()),
+    StructField("volume", DoubleType()),
     StructField("batch_id", LongType()),
     StructField("written_at", TimestampType()),
 ])
@@ -160,6 +168,10 @@ def init_index():
             source_topic TEXT NOT NULL,
             payload TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS pending_breaks (
+            transaction_id TEXT PRIMARY KEY,
+            payload TEXT NOT NULL
+        );
     """)
     db.commit()
     return db
@@ -181,6 +193,39 @@ def event_timestamp_text(value):
 def merge_cells(mutations, table, row_key, values):
     if values:
         mutations.setdefault((table, row_key), {}).update(values)
+
+
+def record_reconciliation_break(db, event, mutations):
+    transaction_id = event["transaction_id"]
+    stored = db.execute(
+        "SELECT row_key FROM transaction_keys WHERE transaction_id = ?",
+        (transaction_id,),
+    ).fetchone()
+    if not stored:
+        db.execute(
+            """INSERT INTO pending_breaks (transaction_id, payload)
+               VALUES (?, ?)
+               ON CONFLICT(transaction_id) DO UPDATE SET payload=excluded.payload""",
+            (transaction_id, json.dumps(event, default=str, sort_keys=True)),
+        )
+        return False
+
+    debit_time = event["debit_time"]
+    if isinstance(debit_time, datetime):
+        debit_time = debit_time.isoformat()
+    merge_cells(
+        mutations,
+        "transactions",
+        stored[0],
+        cell_values("s", {
+            "status": event["break_type"],
+            "break_type": event["break_type"],
+            "debit_time": debit_time,
+            "bank": event.get("bank"),
+            "rail": event.get("rail"),
+        }),
+    )
+    return True
 
 
 def apply_event(db, event, mutations):
@@ -314,6 +359,16 @@ def apply_event(db, event, mutations):
             pending_event = json.loads(payload)
             pending_event["source_topic"] = pending_topic
             apply_event(db, pending_event, mutations)
+        pending_breaks = db.execute(
+            "SELECT payload FROM pending_breaks WHERE transaction_id = ?",
+            (transaction_id,),
+        ).fetchall()
+        for (payload,) in pending_breaks:
+            record_reconciliation_break(db, json.loads(payload), mutations)
+            db.execute(
+                "DELETE FROM pending_breaks WHERE transaction_id = ?",
+                (transaction_id,),
+            )
         return
 
     if topic not in ("bank_responses", "settlements"):
@@ -408,7 +463,9 @@ def apply_event(db, event, mutations):
 
 
 def write_hbase_mutations(mutations):
-    connection = happybase.Connection(HBASE_HOST, port=HBASE_PORT, timeout=10000)
+    connection = happybase.Connection(
+        HBASE_HOST, port=HBASE_PORT, timeout=HBASE_TIMEOUT_MS
+    )
     try:
         connection.open()
         tables = {
@@ -421,7 +478,7 @@ def write_hbase_mutations(mutations):
                 for (mutation_table, row_key), values in mutations.items()
                 if mutation_table == table_name
             ]
-            with table.batch(batch_size=500) as batch:
+            with table.batch(batch_size=HBASE_BATCH_SIZE) as batch:
                 for row_key, values in table_mutations:
                     batch.put(row_key, values)
     finally:
@@ -464,11 +521,13 @@ def process_rail_metrics(batch_df, batch_id):
     if batch_df.isEmpty():
         return
     rows = batch_df.collect()
-    connection = happybase.Connection(HBASE_HOST, port=HBASE_PORT, timeout=10000)
+    connection = happybase.Connection(
+        HBASE_HOST, port=HBASE_PORT, timeout=HBASE_TIMEOUT_MS
+    )
     try:
         connection.open()
         table = connection.table("rail_metrics")
-        with table.batch(batch_size=500) as batch:
+        with table.batch(batch_size=HBASE_BATCH_SIZE) as batch:
             for row in rows:
                 item = row.asDict(recursive=True)
                 bank = item.get("bank")
@@ -497,41 +556,75 @@ def process_rail_metrics(batch_df, batch_id):
     print(f"[hbase rail_metrics] batch {batch_id}: {len(rows)} rows")
 
 
+def process_tpm(batch_df, batch_id):
+    if batch_df.isEmpty():
+        return
+    rows = batch_df.collect()
+    connection = happybase.Connection(
+        HBASE_HOST, port=HBASE_PORT, timeout=HBASE_TIMEOUT_MS
+    )
+    try:
+        connection.open()
+        table = connection.table("rail_metrics")
+        with table.batch(batch_size=HBASE_BATCH_SIZE) as batch:
+            for row in rows:
+                item = row.asDict(recursive=True)
+                window_start = item.get("window_start")
+                window_end = item.get("window_end")
+                if window_start is None or window_end is None:
+                    raise ValueError(f"Invalid TPM row: {item}")
+                reverse_timestamp = MAX_TS_MS - timestamp_millis(window_start)
+                row_key = (
+                    f"ALL#ALL#{reverse_timestamp:019d}".encode("utf-8")
+                )
+                batch.put(row_key, cell_values("m", {
+                    "bank": "ALL",
+                    "rail": "ALL",
+                    "window_start": window_start.isoformat(),
+                    "window_end": window_end.isoformat(),
+                    "txn_count": item.get("txn_count"),
+                    "volume": item.get("volume"),
+                    "batch_id": item.get("batch_id", batch_id),
+                    "written_at": (
+                        item["written_at"].isoformat()
+                        if item.get("written_at") is not None
+                        else None
+                    ),
+                }))
+    finally:
+        connection.close()
+    print(f"[hbase tpm] batch {batch_id}: {len(rows)} rows")
+
+
 def process_breaks(batch_df, batch_id):
     if batch_df.isEmpty():
         return
     rows = batch_df.collect()
     db = init_index()
-    connection = happybase.Connection(HBASE_HOST, port=HBASE_PORT, timeout=10000)
+    connection = happybase.Connection(
+        HBASE_HOST, port=HBASE_PORT, timeout=HBASE_TIMEOUT_MS
+    )
     updated = 0
+    pending = 0
     try:
         connection.open()
         table = connection.table("transactions")
         with DB_LOCK:
             db.execute("BEGIN IMMEDIATE")
             try:
-                with table.batch(batch_size=500) as batch:
-                    for row in rows:
-                        item = row.asDict(recursive=True)
-                        transaction_id = item["transaction_id"]
-                        stored = db.execute(
-                            "SELECT row_key FROM transaction_keys WHERE transaction_id = ?",
-                            (transaction_id,),
-                        ).fetchone()
-                        if not stored:
-                            raise ValueError(
-                                "Reconciliation break has no indexed payment "
-                                f"transaction: {transaction_id}"
-                            )
-                        debit_time = item["debit_time"]
-                        batch.put(stored[0], cell_values("s", {
-                            "status": item["break_type"],
-                            "break_type": item["break_type"],
-                            "debit_time": debit_time.isoformat(),
-                            "bank": item.get("bank"),
-                            "rail": item.get("rail"),
-                        }))
+                mutations = {}
+                for row in rows:
+                    if record_reconciliation_break(
+                        db, row.asDict(recursive=True), mutations
+                    ):
                         updated += 1
+                    else:
+                        pending += 1
+                if mutations:
+                    with table.batch(batch_size=HBASE_BATCH_SIZE) as batch:
+                        for (table_name, row_key), values in mutations.items():
+                            if table_name == "transactions":
+                                batch.put(row_key, values)
                 db.commit()
             except Exception:
                 db.rollback()
@@ -539,7 +632,10 @@ def process_breaks(batch_df, batch_id):
     finally:
         db.close()
         connection.close()
-    print(f"[hbase reconciliation] batch {batch_id}: {updated} rows")
+    print(
+        f"[hbase reconciliation] batch {batch_id}: "
+        f"{updated} rows updated, {pending} awaiting payment rows"
+    )
 
 
 def event_stream(spark):
@@ -604,10 +700,11 @@ def main():
 
     if not args.events_only:
         rail_path = METRICS_ROOT / "rail_health"
+        tpm_path = METRICS_ROOT / "tpm"
         breaks_path = METRICS_ROOT / "recon_breaks"
-        if not rail_path.is_dir():
+        if not rail_path.is_dir() or not tpm_path.is_dir():
             raise FileNotFoundError(
-                "Query B rail-health output is missing under data/metrics; "
+                "Query B rail-health or TPM output is missing under data/metrics; "
                 "run query_b.py first or use --events-only."
             )
         breaks_path.mkdir(parents=True, exist_ok=True)
@@ -621,6 +718,11 @@ def main():
             .option("maxFilesPerTrigger", 100)
             .json(str(breaks_path))
         )
+        tpm_stream = (
+            spark.readStream.schema(TPM_SCHEMA)
+            .option("maxFilesPerTrigger", 100)
+            .json(str(tpm_path))
+        )
         queries.extend([
             start_query(
                 rail_stream,
@@ -632,11 +734,20 @@ def main():
                 CHECKPOINT_ROOT / "reconciliation_breaks",
                 process_breaks,
             ),
+            start_query(
+                tpm_stream,
+                CHECKPOINT_ROOT / "tpm",
+                process_tpm,
+            ),
         ])
 
     print(
         "HBase writer running for transaction/customer records"
-        + ("" if args.events_only else ", rail metrics, and reconciliation breaks")
+        + (
+            ""
+            if args.events_only
+            else ", rail metrics, TPM, and reconciliation breaks"
+        )
         + ". Ctrl+C to stop."
     )
     spark.streams.awaitAnyTermination()

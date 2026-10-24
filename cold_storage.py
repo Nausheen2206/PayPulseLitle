@@ -1,5 +1,17 @@
+import argparse
+
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
+from settings import KAFKA_BOOTSTRAP_SERVERS
+
+parser = argparse.ArgumentParser(description="Archive raw PayPulse Kafka messages.")
+parser.add_argument(
+    "--starting-offsets",
+    choices=("earliest", "latest"),
+    default="earliest",
+    help="Use latest when restarting with a new checkpoint to avoid archiving old records again.",
+)
+args = parser.parse_args()
 
 spark = (SparkSession.builder.master("local[4]").appName("cold_storage")
          .config("spark.jars.packages", "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1")
@@ -10,9 +22,9 @@ spark.sparkContext.setLogLevel("WARN")
 TOPICS = "payments,bank_responses,settlements,device_telemetry,clickstream"
 
 raw = (spark.readStream.format("kafka")
-       .option("kafka.bootstrap.servers", "localhost:9092")
+       .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS)
        .option("subscribe", TOPICS)
-       .option("startingOffsets", "earliest")
+       .option("startingOffsets", args.starting_offsets)
        .option("maxOffsetsPerTrigger", 50000)
        .load())
 

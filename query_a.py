@@ -12,9 +12,9 @@ from pyspark.sql.types import (
     StructField,
     StructType,
 )
+from settings import KAFKA_BOOTSTRAP_SERVERS
 
 
-BOOTSTRAP_SERVERS = "localhost:9092"
 TOPICS = (
     "payments",
     "bank_responses",
@@ -168,7 +168,7 @@ def mapped_column(topic, field, mappings):
 def parse_json_topic(spark, topic, mappings, starting_offsets):
     raw = (
         spark.readStream.format("kafka")
-        .option("kafka.bootstrap.servers", BOOTSTRAP_SERVERS)
+        .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS)
         .option("subscribe", topic)
         .option("startingOffsets", starting_offsets)
         .option("maxOffsetsPerTrigger", 10000)
@@ -205,7 +205,7 @@ def parse_json_topic(spark, topic, mappings, starting_offsets):
 def parse_telemetry(spark, starting_offsets):
     raw = (
         spark.readStream.format("kafka")
-        .option("kafka.bootstrap.servers", BOOTSTRAP_SERVERS)
+        .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS)
         .option("subscribe", "device_telemetry")
         .option("startingOffsets", starting_offsets)
         .option("maxOffsetsPerTrigger", 10000)
@@ -415,7 +415,7 @@ def main():
         )
         quarantine_query = (
             quarantine.writeStream.format("kafka")
-            .option("kafka.bootstrap.servers", BOOTSTRAP_SERVERS)
+            .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS)
             .option("topic", "quarantine")
             .option(
                 "checkpointLocation",

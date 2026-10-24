@@ -2,6 +2,7 @@ import sys
 
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
+from settings import KAFKA_BOOTSTRAP_SERVERS
 
 START = sys.argv[1] if len(sys.argv) > 1 else "latest"   # "earliest" replays the Kafka backlog
 WM = "3 minutes"       # watermark (covers the simulator's up-to-120 s late events)
@@ -27,7 +28,7 @@ SETT_SCHEMA = ("event_id string, transaction_id string, merchant_id string, even
 
 def source(topic, schema):
     raw = (spark.readStream.format("kafka")
-           .option("kafka.bootstrap.servers", "localhost:9092")
+           .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS)
            .option("subscribe", topic)
            .option("startingOffsets", START)
            .option("maxOffsetsPerTrigger", 20000)
