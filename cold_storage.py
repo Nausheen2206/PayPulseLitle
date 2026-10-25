@@ -26,6 +26,7 @@ raw = (spark.readStream.format("kafka")
        .option("subscribe", TOPICS)
        .option("startingOffsets", args.starting_offsets)
        .option("maxOffsetsPerTrigger", 50000)
+       .option("failOnDataLoss", "false")
        .load())
 
 # keep the message value exactly as received (raw archive), partitioned by topic and ingest date

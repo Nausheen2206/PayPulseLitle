@@ -88,9 +88,44 @@ def initialize_state():
             bank TEXT PRIMARY KEY,
             last_alert_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS active_avoids (
+            bank TEXT PRIMARY KEY,
+            avoided_at INTEGER NOT NULL,
+            reason TEXT
+        );
     """)
     connection.commit()
+    sync_existing_hbase_avoids(connection)
     return connection
+
+
+def sync_existing_hbase_avoids(connection):
+    try:
+        h_conn = happybase.Connection(
+            HBASE_HOST, port=HBASE_PORT, timeout=HBASE_TIMEOUT_MS
+        )
+        h_conn.open()
+        tbl = h_conn.table("rail_metrics")
+        now = int(time.time())
+        for _, values in tbl.scan(row_prefix=b"AVOID#"):
+            is_avoid = values.get(b"m:avoid", b"false").decode("ascii").lower() == "true"
+            bank = values.get(b"m:bank", b"").decode("utf-8")
+            reason = values.get(b"m:reason", b"").decode("utf-8")
+            updated_str = values.get(b"m:updated_at", b"").decode("ascii")
+            if is_avoid and bank:
+                try:
+                    updated_ts = int(datetime.fromisoformat(updated_str).timestamp())
+                except Exception:
+                    updated_ts = now - 601
+                connection.execute(
+                    """INSERT OR IGNORE INTO active_avoids (bank, avoided_at, reason)
+                       VALUES (?, ?, ?)""",
+                    (bank, updated_ts, reason),
+                )
+        connection.commit()
+        h_conn.close()
+    except Exception as e:
+        print(f"[monitor] note: could not sync initial HBase avoids: {e}")
 
 
 def process_health_batch(batch_df, batch_id, producer, threshold, cooldown_seconds):
@@ -220,13 +255,11 @@ def process_health_batch(batch_df, batch_id, producer, threshold, cooldown_secon
             key=alert["bank"].encode("utf-8"),
             value=payload,
         ).get(timeout=15)
-        set_bank_avoid(
-            alert["bank"],
-            reason=(
-                f"Failure rate {alert['current_failure_rate']:.1%} exceeded "
-                f"{threshold:.1%} in two consecutive windows."
-            ),
+        avoid_reason = (
+            f"Failure rate {alert['current_failure_rate']:.1%} exceeded "
+            f"{threshold:.1%} in two consecutive windows."
         )
+        set_bank_avoid(alert["bank"], reason=avoid_reason, avoid=True)
         state = initialize_state()
         try:
             state.execute(
@@ -234,6 +267,12 @@ def process_health_batch(batch_df, batch_id, producer, threshold, cooldown_secon
                    VALUES (?, ?)
                    ON CONFLICT(bank) DO UPDATE SET last_alert_at=excluded.last_alert_at""",
                 (alert["bank"], now),
+            )
+            state.execute(
+                """INSERT INTO active_avoids (bank, avoided_at, reason)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(bank) DO UPDATE SET avoided_at=excluded.avoided_at, reason=excluded.reason""",
+                (alert["bank"], now, avoid_reason),
             )
             state.commit()
         finally:
@@ -243,6 +282,66 @@ def process_health_batch(batch_df, batch_id, producer, threshold, cooldown_secon
             f"failure_rate={alert['current_failure_rate']:.1%}; "
             "published and HBase avoid flag set"
         )
+
+    # Auto-expire or clear AVOID flags when bank health recovers (<15% for 2 windows) or after 10 minutes
+    recovering_banks = []
+    state = initialize_state()
+    try:
+        active = state.execute(
+            "SELECT bank, avoided_at, reason FROM active_avoids"
+        ).fetchall()
+        for bank, avoided_at, _ in active:
+            time_expired = (now - avoided_at) >= 600
+            windows = state.execute(
+                """SELECT window_start, window_end, responses, failures
+                   FROM bank_windows
+                   WHERE bank = ?
+                   ORDER BY window_start DESC
+                   LIMIT 2""",
+                (bank,),
+            ).fetchall()
+            rate_normalized = False
+            latest_r = 0.0
+            if len(windows) == 2:
+                newest, previous = windows
+                if newest[2] > 0 and previous[2] > 0:
+                    latest_r = newest[3] / newest[2]
+                    prev_r = previous[3] / previous[2]
+                    if latest_r <= threshold and prev_r <= threshold:
+                        rate_normalized = True
+            elif time_expired:
+                pass
+
+            if time_expired or rate_normalized:
+                cause = (
+                    f"failure rate normalized to {latest_r:.1%} (< {threshold:.1%} for 2 windows)"
+                    if rate_normalized
+                    else "10-minute cooldown expired"
+                )
+                recovering_banks.append((bank, cause, latest_r))
+                state.execute("DELETE FROM active_avoids WHERE bank = ?", (bank,))
+        state.commit()
+    finally:
+        state.close()
+
+    for bank, cause, rate in recovering_banks:
+        clear_reason = f"Failure rate normalized ({cause})"
+        set_bank_avoid(bank, reason=clear_reason, avoid=False)
+        recovery_alert = {
+            "alert_id": hashlib.sha256(f"CLEAR|{bank}|{now}".encode("utf-8")).hexdigest(),
+            "alert_type": "BANK_RECOVERY",
+            "bank": bank,
+            "current_failure_rate": rate,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "recommended_action": "RESUME_NORMAL_ROUTING",
+            "reason": clear_reason,
+        }
+        producer.send(
+            ALERT_TOPIC,
+            key=bank.encode("utf-8"),
+            value=json.dumps(recovery_alert, separators=(",", ":")).encode("utf-8"),
+        )
+        print(f"[recovery] bank={bank} avoid flag cleared in HBase: {cause}")
 
 
 def monitor(threshold, cooldown_minutes):

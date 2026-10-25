@@ -1,4 +1,10 @@
+import os
 import sys
+from pathlib import Path
+
+if "HADOOP_HOME" not in os.environ:
+    os.environ["HADOOP_HOME"] = "C:\\hadoop"
+    os.environ["PATH"] = "C:\\hadoop\\bin;" + os.environ.get("PATH", "")
 
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
@@ -13,8 +19,18 @@ spark = (SparkSession.builder.master("local[4]").appName("query_b")
          .config("spark.sql.shuffle.partitions", "4")
          .config("spark.sql.session.timeZone", "Asia/Kolkata")
          .config("spark.driver.memory", "2g")
+         .config("spark.sql.streaming.checkpointFileManagerClass", "org.apache.spark.sql.execution.streaming.FileSystemBasedCheckpointFileManager")
          .getOrCreate())
 spark.sparkContext.setLogLevel("WARN")
+
+try:
+    jvm = spark._jvm
+    clazz = jvm.java.lang.Class.forName("org.apache.hadoop.io.nativeio.NativeIO")
+    field = clazz.getDeclaredField("nativeLoaded")
+    field.setAccessible(True)
+    field.set(None, False)
+except Exception:
+    pass
 
 PAY_SCHEMA = ("event_id string, transaction_id string, customer_id string, merchant_id string, "
               "event_time string, amount double, currency string, payment_method string, "
@@ -83,6 +99,41 @@ breaks = (debits.join(
                   F.lit("MISSING_SETTLEMENT").alias("break_type")))
 
 
+def write_tpm_to_hbase(batch_df, batch_id):
+    try:
+        from datetime import datetime, timezone
+        import happybase
+        from settings import HBASE_HOST, HBASE_PORT
+        rows = batch_df.collect()
+        conn = happybase.Connection(HBASE_HOST, port=HBASE_PORT, timeout=5000)
+        conn.open()
+        table = conn.table("rail_metrics")
+        MAX_TS_MS = 9999999999999
+        with table.batch() as batch:
+            for row in rows:
+                item = row.asDict(recursive=True)
+                ws = item.get("window_start")
+                we = item.get("window_end")
+                if not ws or not we:
+                    continue
+                ts_ms = int(ws.timestamp() * 1000) if hasattr(ws, "timestamp") else int(datetime.fromisoformat(str(ws)).timestamp() * 1000)
+                reverse_timestamp = MAX_TS_MS - ts_ms
+                row_key = f"ALL#ALL#{reverse_timestamp:019d}".encode("utf-8")
+                batch.put(row_key, {
+                    b"m:bank": b"ALL",
+                    b"m:rail": b"ALL",
+                    b"m:window_start": ws.isoformat().encode("utf-8") if hasattr(ws, "isoformat") else str(ws).encode("utf-8"),
+                    b"m:window_end": we.isoformat().encode("utf-8") if hasattr(we, "isoformat") else str(we).encode("utf-8"),
+                    b"m:txn_count": str(item.get("txn_count", 0)).encode("ascii"),
+                    b"m:volume": str(item.get("volume", 0.0)).encode("ascii"),
+                    b"m:batch_id": str(batch_id).encode("ascii"),
+                    b"m:written_at": datetime.now(timezone.utc).isoformat().encode("ascii"),
+                })
+        conn.close()
+    except Exception as err:
+        print(f"[query_b] Note: could not write TPM to HBase: {err}")
+
+
 def make_sink(name):
     def sink(df, batch_id):
         if df.isEmpty():
@@ -91,6 +142,8 @@ def make_sink(name):
                  .withColumn("written_at", F.current_timestamp())).cache()
         out.write.mode("append").json(f"data/metrics/{name}")
         print(f"[{name}] batch {batch_id}: {out.count()} rows")
+        if name == "tpm":
+            write_tpm_to_hbase(out, batch_id)
         out.unpersist()
     return sink
 

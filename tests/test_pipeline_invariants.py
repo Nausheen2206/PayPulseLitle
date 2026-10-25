@@ -204,5 +204,28 @@ class ProjectArtifactTests(unittest.TestCase):
         )
 
 
+class DashboardIntegrationTests(unittest.TestCase):
+    def test_duckdb_report_data_loads(self):
+        import app
+        breaks, bank_health, tpm, merchants = app.load_report_data()
+        self.assertFalse(breaks.empty)
+        self.assertFalse(bank_health.empty)
+        self.assertFalse(tpm.empty)
+        self.assertFalse(merchants.empty)
+
+    def test_hbase_live_ops_loads(self):
+        import app
+        tpm, risky, avoid_flags = app.load_hbase_live()
+        self.assertIsInstance(tpm, list)
+        self.assertIsInstance(risky, list)
+        self.assertIsInstance(avoid_flags, list)
+        if risky:
+            top = risky[0]
+            self.assertIn("fail_prob", top)
+            self.assertIn("transaction_id", top)
+            self.assertGreaterEqual(top["fail_prob"], 0.0)
+            self.assertLessEqual(top["fail_prob"], 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,10 @@
+import os
 from datetime import datetime, timezone
 from pathlib import Path
+
+if "HADOOP_HOME" not in os.environ:
+    os.environ["HADOOP_HOME"] = "C:\\hadoop"
+    os.environ["PATH"] = "C:\\hadoop\\bin;" + os.environ.get("PATH", "")
 
 import happybase
 from pyspark.ml import PipelineModel
@@ -204,6 +209,14 @@ def main():
         .config("spark.sql.session.timeZone", "UTC")
         .getOrCreate()
     )
+    try:
+        jvm = spark._jvm
+        clazz = jvm.java.lang.Class.forName("org.apache.hadoop.io.nativeio.NativeIO")
+        field = clazz.getDeclaredField("nativeLoaded")
+        field.setAccessible(True)
+        field.set(None, False)
+    except Exception:
+        pass
     spark.sparkContext.setLogLevel("WARN")
     model = PipelineModel.load(MODEL_PATH.as_posix())
 

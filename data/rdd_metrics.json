@@ -1,0 +1,115 @@
+{
+  "updated_at": "2026-10-25T06:08:20Z",
+  "counts": {
+    "payments_raw": 140664,
+    "bank_responses_raw": 140623,
+    "telemetry_raw": 42124,
+    "valid_payments": 138314,
+    "invalid_payments": 2350,
+    "total_volume_inr": 315534640.96
+  },
+  "bank_volumes": [
+    {
+      "bank": "ICICI",
+      "payments": 37653
+    },
+    {
+      "bank": "AXIS",
+      "payments": 36700
+    },
+    {
+      "bank": "SBI",
+      "payments": 34257
+    },
+    {
+      "bank": "HDFC",
+      "payments": 29704
+    }
+  ],
+  "failure_rates": [
+    {
+      "bank": "AXIS",
+      "failure_rate_pct": 6.21
+    },
+    {
+      "bank": "SBI",
+      "failure_rate_pct": 6.02
+    },
+    {
+      "bank": "ICICI",
+      "failure_rate_pct": 4.91
+    },
+    {
+      "bank": "HDFC",
+      "failure_rate_pct": 3.65
+    }
+  ],
+  "error_codes": [
+    {
+      "code": "TIMEOUT",
+      "count": 2681
+    },
+    {
+      "code": "LIMIT_EXCEEDED",
+      "count": 2048
+    },
+    {
+      "code": "INSUFFICIENT_FUNDS",
+      "count": 2030
+    },
+    {
+      "code": "BANK_DOWN",
+      "count": 635
+    }
+  ],
+  "network_types": [
+    {
+      "network": "4G",
+      "count": 14096
+    },
+    {
+      "network": "WIFI",
+      "count": 14039
+    },
+    {
+      "network": "5G",
+      "count": 13989
+    }
+  ],
+  "top_spenders": [
+    {
+      "customer_id": "C0268",
+      "amount": 737447.85
+    },
+    {
+      "customer_id": "C0963",
+      "amount": 735071.28
+    },
+    {
+      "customer_id": "C0196",
+      "amount": 695748.08
+    },
+    {
+      "customer_id": "C0328",
+      "amount": 675836.25
+    },
+    {
+      "customer_id": "C0484",
+      "amount": 673382.54
+    }
+  ],
+  "benchmarks": {
+    "groupby_vs_reduceby": {
+      "groupByKey_sec": 9.09,
+      "reduceByKey_sec": 9.45,
+      "note": "reduceByKey performs map-side local combination before shuffle; groupByKey transfers all records across the network."
+    },
+    "rdd_vs_dataframe": {
+      "rdd_sec": 8.48,
+      "dataframe_sec": 5.23,
+      "speedup_ratio": 1.62,
+      "speedup_pct": 38.3,
+      "note": "Spark DataFrame is significantly faster due to Catalyst query optimization and off-heap Tungsten binary execution."
+    }
+  }
+}

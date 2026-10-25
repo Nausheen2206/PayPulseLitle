@@ -1,5 +1,10 @@
 import argparse
+import os
 from pathlib import Path
+
+if "HADOOP_HOME" not in os.environ:
+    os.environ["HADOOP_HOME"] = "C:\\hadoop"
+    os.environ["PATH"] = "C:\\hadoop\\bin;" + os.environ.get("PATH", "")
 
 import yaml
 from pyspark.sql import SparkSession
@@ -172,6 +177,7 @@ def parse_json_topic(spark, topic, mappings, starting_offsets):
         .option("subscribe", topic)
         .option("startingOffsets", starting_offsets)
         .option("maxOffsetsPerTrigger", 10000)
+        .option("failOnDataLoss", "false")
         .load()
         .select(
             F.col("value").cast("string").alias("raw_payload"),
@@ -209,6 +215,7 @@ def parse_telemetry(spark, starting_offsets):
         .option("subscribe", "device_telemetry")
         .option("startingOffsets", starting_offsets)
         .option("maxOffsetsPerTrigger", 10000)
+        .option("failOnDataLoss", "false")
         .load()
         .select(
             F.col("value").cast("string").alias("raw_payload"),
@@ -392,6 +399,14 @@ def main():
         .config("spark.sql.session.timeZone", "UTC")
         .getOrCreate()
     )
+    try:
+        jvm = spark._jvm
+        clazz = jvm.java.lang.Class.forName("org.apache.hadoop.io.nativeio.NativeIO")
+        field = clazz.getDeclaredField("nativeLoaded")
+        field.setAccessible(True)
+        field.set(None, False)
+    except Exception:
+        pass
     spark.sparkContext.setLogLevel("WARN")
 
     topics = args.topic or TOPICS
